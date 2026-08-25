@@ -283,8 +283,8 @@ prompt_deploy_mode() {
 
 build_cake_opts() {
   if [ "$MODE" = "desktop" ]; then
-    EGRESS_OPTS=(oceanic diffserv4 conservative flows split-gso nat nowash memlimit 32mb)
-    INGRESS_OPTS=(ingress oceanic diffserv4 conservative flows split-gso nat nowash memlimit 32mb)
+    EGRESS_OPTS=(oceanic diffserv4 conservative flows split-gso nonat nowash memlimit 32mb)
+    INGRESS_OPTS=(ingress oceanic diffserv4 conservative flows split-gso nonat nowash memlimit 32mb)
   else
     EGRESS_OPTS=(oceanic diffserv4 conservative dual-srchost split-gso nat nowash memlimit 32mb)
     INGRESS_OPTS=(ingress oceanic diffserv4 conservative dual-dsthost split-gso nat nowash memlimit 32mb)
