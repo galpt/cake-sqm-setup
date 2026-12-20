@@ -462,9 +462,19 @@ Ifb::attach() {  # Ifb::attach IFACE IFB
   fi
   ip link set dev "$ifb" up || die "could not bring up $ifb."
   tc qdisc add dev "$ifc" handle ffff: ingress || die "could not add an ingress qdisc on $ifc."
-  # protocol all: shape IPv4, IPv6 and everything else, not just IPv4
-  tc filter add dev "$ifc" parent ffff: protocol all prio 10 u32 match u32 0 0 \
-    action mirred egress redirect dev "$ifb" || die "could not redirect $ifc ingress to $ifb."
+  # protocol all: shape IPv4, IPv6 and everything else, not just IPv4.
+  # action ctinfo restores the DSCP a classifier stored in the connection's
+  # conntrack mark (low 6 bits) onto each arriving packet before it reaches the
+  # shaper, so CAKE sees per-flow DSCP on the ingress (download) direction too.
+  # It needs the act_ctinfo kernel action; where that is unavailable the plain
+  # redirect is used instead, and where nothing marks the connmark it is a
+  # harmless no-op (restores DSCP 0).
+  if ! tc filter add dev "$ifc" parent ffff: protocol all prio 10 u32 match u32 0 0 \
+        action ctinfo dscp 0x0000003f \
+        action mirred egress redirect dev "$ifb" 2>/dev/null; then
+    tc filter add dev "$ifc" parent ffff: protocol all prio 10 u32 match u32 0 0 \
+      action mirred egress redirect dev "$ifb" || die "could not redirect $ifc ingress to $ifb."
+  fi
 }
 
 # ─── Shaping (apply / remove) ────────────────────────────────────────────────
