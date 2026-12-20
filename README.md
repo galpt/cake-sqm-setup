@@ -150,15 +150,15 @@ sudo ./cake-sqm-setup.sh --unpersist wlan0
 ```
 
 ## Design Notes
-- CAKE options used by default, per deployment mode (`<rtt>` is `oceanic` or `internet`):
+- CAKE options used by default, per deployment mode (`<rtt>` is `oceanic` or `internet`; `<memlimit>` defaults to `32mb`):
 
   **Desktop mode** (uses `flows` — hashes per-flow, VPN-safe):
-  - Egress:  `<rtt> diffserv4 conservative flows split-gso nonat nowash memlimit 32mb`
-  - Ingress: `ingress <rtt> diffserv4 conservative flows split-gso nonat nowash memlimit 32mb`
+  - Egress:  `<rtt> diffserv4 conservative flows split-gso nonat nowash memlimit <memlimit>`
+  - Ingress: `ingress <rtt> diffserv4 conservative flows split-gso nonat nowash memlimit <memlimit>`
 
   **Router mode** (uses `dual-srchost` / `dual-dsthost` — per-host flow accounting):
-  - Egress:  `<rtt> diffserv4 conservative dual-srchost split-gso nat nowash memlimit 32mb`
-  - Ingress: `ingress <rtt> diffserv4 conservative dual-dsthost split-gso nat nowash memlimit 32mb`
+  - Egress:  `<rtt> diffserv4 conservative dual-srchost split-gso nat nowash memlimit <memlimit>`
+  - Ingress: `ingress <rtt> diffserv4 conservative dual-dsthost split-gso nat nowash memlimit <memlimit>`
 
   All three modes hash the full 5-tuple (src IP, dst IP, proto, src port,
   dst port) for queue assignment. The difference is that `dual-srchost` and
@@ -185,6 +185,14 @@ sudo ./cake-sqm-setup.sh --unpersist wlan0
   so transfers stall. `oceanic` (300 ms) gives such flows time to ramp up and costs
   only a little latency.
 
+- **Memory limit:** `memlimit` caps how many bytes CAKE may buffer per direction
+  before it drops; it is a ceiling, not a reservation, so CAKE allocates only as
+  packets actually queue. It defaults to `32mb` and is set at setup time (empty
+  input keeps the default), which lets memory-constrained routers lower it, for
+  example to `8mb`. At a given shaped rate the working set stays near the
+  bandwidth-delay product, well below the cap, which mainly bounds pathological
+  bursts rather than steady use.
+
 - **IFB discovery:** the script reads the interface's ingress filters to find the IFB
   it actually redirects to, whatever tool created it. When ingress is reconfigured or
   removed, it also deletes leftovers known to belong to the interface (`ifb-<iface>`,
@@ -196,7 +204,8 @@ sudo ./cake-sqm-setup.sh --unpersist wlan0
 - IFS is intentionally restricted to newline+tab to avoid accidental word-splitting; the script handles array expansions safely.
 - **Persistence:** the configuration is saved to `/etc/cake-sqm/<iface>.conf`. The file
   is parsed and validated, never sourced. Configs written by older versions, which have
-  no `RTT_PRESET` line, restore with `oceanic`. A copy of the script is installed to a
+  no `RTT_PRESET` or `MEMLIMIT` line, restore with `oceanic` and `32mb` respectively.
+  A copy of the script is installed to a
   fixed path, so boot-time restore does not depend on where the repository was cloned.
   Restores take a per-interface lock, so a boot restore and a hotplug restore cannot overlap.
   - **systemd** (regular distributions): copy at `/usr/local/sbin/cake-sqm-setup`, oneshot

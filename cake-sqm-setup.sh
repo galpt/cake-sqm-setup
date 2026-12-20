@@ -34,6 +34,7 @@ readonly SQM_SCRIPTS_IFB_PREFIX="ifb4"   # IFB naming used by OpenWrt sqm-script
 readonly RESTORE_WAIT_SECONDS=30
 readonly LOCK_WAIT_SECONDS=60
 readonly DEFAULT_RTT_PRESET="oceanic"   # configs saved before the RTT choice existed used oceanic
+readonly DEFAULT_MEMLIMIT="32mb"        # per-direction CAKE memory cap; configs saved before the choice existed used 32mb
 
 readonly PERSIST_BACKENDS=(SystemdPersistence ProcdPersistence)
 readonly SYSTEMD_UNIT="/etc/systemd/system/cake-sqm-restore@.service"
@@ -331,6 +332,19 @@ Ui::prompt_rtt_preset() {
   done
 }
 
+Ui::prompt_memlimit() {
+  local raw
+  while true; do
+    read -rp "Enter CAKE memlimit per direction (e.g. 8mb, 32mb) [default: $DEFAULT_MEMLIMIT]: " raw
+    raw=${raw//[[:space:]]/}
+    if Cake::is_memlimit "${raw:-$DEFAULT_MEMLIMIT}"; then
+      MEMLIMIT=${raw:-$DEFAULT_MEMLIMIT}
+      return 0
+    fi
+    echo "Invalid input — enter a size such as 8mb, 32mb or 65536."
+  done
+}
+
 # ─── CAKE ────────────────────────────────────────────────────────────────────
 
 Cake::is_mode() {
@@ -341,17 +355,22 @@ Cake::is_rtt_preset() {
   [ "$1" = oceanic ] || [ "$1" = internet ]
 }
 
-Cake::build_opts() {  # Cake::build_opts MODE RTT_PRESET -> sets EGRESS_OPTS / INGRESS_OPTS
-  local mode=$1 rtt=$2
+Cake::is_memlimit() {
+  [[ "$1" =~ ^[0-9]+([KkMmGg]?[Bb])?$ ]]
+}
+
+Cake::build_opts() {  # Cake::build_opts MODE RTT_PRESET MEMLIMIT -> sets EGRESS_OPTS / INGRESS_OPTS
+  local mode=$1 rtt=$2 memlimit=$3
   Cake::is_rtt_preset "$rtt" || die "unknown RTT preset '$rtt'."
+  Cake::is_memlimit "$memlimit" || die "invalid memlimit '$memlimit'."
   case "$mode" in
     desktop)
-      EGRESS_OPTS=("$rtt" diffserv4 conservative flows split-gso nonat nowash memlimit 32mb)
-      INGRESS_OPTS=(ingress "$rtt" diffserv4 conservative flows split-gso nonat nowash memlimit 32mb)
+      EGRESS_OPTS=("$rtt" diffserv4 conservative flows split-gso nonat nowash memlimit "$memlimit")
+      INGRESS_OPTS=(ingress "$rtt" diffserv4 conservative flows split-gso nonat nowash memlimit "$memlimit")
       ;;
     router)
-      EGRESS_OPTS=("$rtt" diffserv4 conservative dual-srchost split-gso nat nowash memlimit 32mb)
-      INGRESS_OPTS=(ingress "$rtt" diffserv4 conservative dual-dsthost split-gso nat nowash memlimit 32mb)
+      EGRESS_OPTS=("$rtt" diffserv4 conservative dual-srchost split-gso nat nowash memlimit "$memlimit")
+      INGRESS_OPTS=(ingress "$rtt" diffserv4 conservative dual-dsthost split-gso nat nowash memlimit "$memlimit")
       ;;
     *) die "unknown deployment mode '$mode'." ;;
   esac
@@ -479,9 +498,9 @@ Ifb::attach() {  # Ifb::attach IFACE IFB
 
 # ─── Shaping (apply / remove) ────────────────────────────────────────────────
 
-Shaper::apply() {  # Shaper::apply IFACE UPLOAD DOWNLOAD MODE RTT_PRESET (SKIP leaves a direction untouched)
-  local ifc=$1 up=$2 down=$3 mode=$4 rtt=$5 ifb
-  Cake::build_opts "$mode" "$rtt"
+Shaper::apply() {  # Shaper::apply IFACE UPLOAD DOWNLOAD MODE RTT_PRESET MEMLIMIT (SKIP leaves a direction untouched)
+  local ifc=$1 up=$2 down=$3 mode=$4 rtt=$5 memlimit=$6 ifb
+  Cake::build_opts "$mode" "$rtt" "$memlimit"
   if [ "$up" != SKIP ]; then
     echo "- Setting egress CAKE on $ifc"
     Cake::apply "$ifc" "$up" "${EGRESS_OPTS[@]}"
@@ -519,7 +538,7 @@ Config::path() {
   printf '%s/%s.conf' "$CONF_DIR" "$1"
 }
 
-Config::save() {  # Config::save IFACE UPLOAD DOWNLOAD MODE RTT_PRESET
+Config::save() {  # Config::save IFACE UPLOAD DOWNLOAD MODE RTT_PRESET MEMLIMIT
   local path
   path=$(Config::path "$1")
   mkdir -p "$CONF_DIR" || return 1
@@ -530,16 +549,17 @@ UPLOAD_BW="$2"
 DOWNLOAD_BW="$3"
 MODE="$4"
 RTT_PRESET="$5"
+MEMLIMIT="$6"
 PERSIST
   chmod 644 "$path.tmp" && mv -f "$path.tmp" "$path" || return 1
   _green "Saved configuration to $path"
 }
 
-Config::load() {  # Config::load IFACE -> sets CONF_UP / CONF_DOWN / CONF_MODE / CONF_RTT (parsed, never sourced)
+Config::load() {  # Config::load IFACE -> sets CONF_UP / CONF_DOWN / CONF_MODE / CONF_RTT / CONF_MEMLIMIT (parsed, never sourced)
   local ifc=$1 path line iface=""
   path=$(Config::path "$ifc")
   [ -f "$path" ] || die "no saved config found for $ifc ($path)"
-  CONF_UP="" CONF_DOWN="" CONF_MODE="" CONF_RTT=$DEFAULT_RTT_PRESET
+  CONF_UP="" CONF_DOWN="" CONF_MODE="" CONF_RTT=$DEFAULT_RTT_PRESET CONF_MEMLIMIT=$DEFAULT_MEMLIMIT
   while IFS= read -r line || [ -n "$line" ]; do
     [[ "$line" =~ ^([A-Z_]+)=\"([^\"]*)\"$ ]] || continue
     case "${BASH_REMATCH[1]}" in
@@ -548,6 +568,7 @@ Config::load() {  # Config::load IFACE -> sets CONF_UP / CONF_DOWN / CONF_MODE /
       DOWNLOAD_BW) CONF_DOWN=${BASH_REMATCH[2]} ;;
       MODE) CONF_MODE=${BASH_REMATCH[2]} ;;
       RTT_PRESET) CONF_RTT=${BASH_REMATCH[2]} ;;
+      MEMLIMIT) CONF_MEMLIMIT=${BASH_REMATCH[2]} ;;
     esac
   done < "$path"
   [ "$iface" = "$ifc" ] || die "$path: IFACE '$iface' does not match '$ifc'."
@@ -555,6 +576,7 @@ Config::load() {  # Config::load IFACE -> sets CONF_UP / CONF_DOWN / CONF_MODE /
   Bandwidth::is_saved_value "$CONF_DOWN" || die "$path: invalid DOWNLOAD_BW '$CONF_DOWN'."
   Cake::is_mode "$CONF_MODE" || die "$path: invalid MODE '$CONF_MODE'."
   Cake::is_rtt_preset "$CONF_RTT" || die "$path: invalid RTT_PRESET '$CONF_RTT'."
+  Cake::is_memlimit "$CONF_MEMLIMIT" || die "$path: invalid MEMLIMIT '$CONF_MEMLIMIT'."
 }
 
 Config::remove() {
@@ -820,7 +842,7 @@ Persistence::backend() {
   return 1
 }
 
-Persistence::enable() {  # Persistence::enable IFACE UPLOAD DOWNLOAD MODE RTT_PRESET
+Persistence::enable() {  # Persistence::enable IFACE UPLOAD DOWNLOAD MODE RTT_PRESET MEMLIMIT
   local backend
   if ! backend=$(Persistence::backend); then
     _red "Persistence is not supported here (neither systemd nor OpenWrt procd detected). No files were written."
@@ -993,6 +1015,7 @@ Ui::print_summary() {
   echo "Summary of choices for $SELECTED_IF:"
   echo "  Deployment mode         : $MODE"
   echo "  RTT preset              : $RTT_PRESET"
+  echo "  CAKE memlimit           : $MEMLIMIT per direction"
   echo "  Upload limit (egress)   : $(Bandwidth::describe "$UPLOAD_BW")"
   echo "  Download limit (ingress): $download"
   echo "  Egress options          : $(Str::join ", " "${EGRESS_OPTS[@]}")"
@@ -1025,7 +1048,8 @@ Ui::run() {
 
   Ui::prompt_deploy_mode
   Ui::prompt_rtt_preset
-  Cake::build_opts "$MODE" "$RTT_PRESET"
+  Ui::prompt_memlimit
+  Cake::build_opts "$MODE" "$RTT_PRESET" "$MEMLIMIT"
   Ui::print_summary
   if ! Ui::ask_yes_no "Proceed to apply these settings now?"; then
     echo "Aborted by user."
@@ -1035,14 +1059,14 @@ Ui::run() {
   SqmScripts::resolve_conflicts "$SELECTED_IF"
   echo
   echo "Applying CAKE... (this will replace/overwrite existing qdiscs if present)"
-  Shaper::apply "$SELECTED_IF" "$UPLOAD_BW" "$DOWNLOAD_BW" "$MODE" "$RTT_PRESET"
+  Shaper::apply "$SELECTED_IF" "$UPLOAD_BW" "$DOWNLOAD_BW" "$MODE" "$RTT_PRESET" "$MEMLIMIT"
   echo
   _green "Done."
   Shaper::show "$SELECTED_IF"
 
   echo
   if Ui::ask_yes_no "Make this CAKE configuration persistent across reboots?"; then
-    if Persistence::enable "$SELECTED_IF" "$UPLOAD_BW" "$DOWNLOAD_BW" "$MODE" "$RTT_PRESET"; then
+    if Persistence::enable "$SELECTED_IF" "$UPLOAD_BW" "$DOWNLOAD_BW" "$MODE" "$RTT_PRESET" "$MEMLIMIT"; then
       _green "CAKE will be restored automatically at boot."
       echo "Run '$PROG_NAME --unpersist $SELECTED_IF' to disable boot-time restore."
     fi
@@ -1074,8 +1098,8 @@ Cli::restore() {
     sleep 1
     waited=$((waited + 1))
   done
-  echo "Restoring CAKE for $1 (mode: $CONF_MODE, RTT preset: $CONF_RTT)..."
-  Shaper::apply "$1" "$CONF_UP" "$CONF_DOWN" "$CONF_MODE" "$CONF_RTT"
+  echo "Restoring CAKE for $1 (mode: $CONF_MODE, RTT preset: $CONF_RTT, memlimit: $CONF_MEMLIMIT)..."
+  Shaper::apply "$1" "$CONF_UP" "$CONF_DOWN" "$CONF_MODE" "$CONF_RTT" "$CONF_MEMLIMIT"
   _green "CAKE restored for $1"
 }
 
