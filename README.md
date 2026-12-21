@@ -41,8 +41,12 @@ Interactive helper to install and configure CAKE (Common Applications Kept Enhan
 On OpenWrt, install the packages first:
 
 ```bash
+# For OpenWrt v24.x and older
 opkg update
 opkg install bash ip-full tc-tiny kmod-sched-cake kmod-ifb
+
+# For OpenWrt v25.x and newer
+apk -U add bash ip-full tc-tiny kmod-sched-cake kmod-ifb
 ```
 
 No other non-BusyBox tools (such as coreutils `paste`) are needed.
